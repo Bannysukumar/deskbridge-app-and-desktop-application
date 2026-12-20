@@ -24,6 +24,32 @@ struct MetricsSnapshot {
 }
 
 #[tauri::command]
+fn read_boot_login() -> Option<BootLogin> {
+  let path = std::env::var_os("LOCALAPPDATA")
+    .map(std::path::PathBuf::from)
+    .map(|p| p.join("DeskBridge").join("boot-login.json"))?;
+  let raw = std::fs::read_to_string(path).ok()?;
+  serde_json::from_str(&raw).ok()
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct BootLogin {
+  email: String,
+  password: String,
+}
+
+#[tauri::command]
+fn clear_boot_login() -> Result<(), String> {
+  if let Some(path) = std::env::var_os("LOCALAPPDATA")
+    .map(std::path::PathBuf::from)
+    .map(|p| p.join("DeskBridge").join("boot-login.json"))
+  {
+    let _ = std::fs::remove_file(path);
+  }
+  Ok(())
+}
+
+#[tauri::command]
 fn get_system_info() -> SystemInfo {
   let hostname = hostname::get()
     .ok()
@@ -87,50 +113,61 @@ struct InputEvent {
   delta_y: Option<i32>,
 }
 
-/// Injects authorized mouse/keyboard events via documented Win32 SendInput.
+/// Injects authorized mouse/keyboard events via Enigo (fast native SendInput).
 /// x/y may be absolute pixels or normalized 0..1 fractions of the primary screen.
 #[tauri::command]
 fn inject_input(event: InputEvent) -> Result<(), String> {
   #[cfg(windows)]
   {
+    use enigo::{
+      Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings,
+    };
     let action = event.action.to_lowercase();
     let (abs_x, abs_y) = resolve_screen_point(event.x.unwrap_or(0.0), event.y.unwrap_or(0.0));
-    let script = match action.as_str() {
-      "move" => {
-        format!(
-          r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DeskBridgeInput {{ [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); }}'; [DeskBridgeInput]::SetCursorPos({abs_x},{abs_y}) | Out-Null"#
-        )
-      }
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+    match action.as_str() {
+      "move" => enigo
+        .move_mouse(abs_x, abs_y, Coordinate::Abs)
+        .map_err(|e| e.to_string())?,
       "click" | "dblclick" => {
-        let right = event.button.as_deref() == Some("right");
-        let down = if right { 0x0008 } else { 0x0002 };
-        let up = if right { 0x0010 } else { 0x0004 };
-        let twice = if action == "dblclick" { 2 } else { 1 };
-        format!(
-          r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DeskBridgeInput {{ [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern void mouse_event(int dwFlags, int dx, int dy, int dwData, int dwExtraInfo); }}'; [DeskBridgeInput]::SetCursorPos({abs_x},{abs_y}) | Out-Null; 1..{twice} | ForEach-Object {{ [DeskBridgeInput]::mouse_event({down},0,0,0,0); [DeskBridgeInput]::mouse_event({up},0,0,0,0) }}"#
-        )
+        let button = if event.button.as_deref() == Some("right") {
+          Button::Right
+        } else {
+          Button::Left
+        };
+        enigo
+          .move_mouse(abs_x, abs_y, Coordinate::Abs)
+          .map_err(|e| e.to_string())?;
+        let times = if action == "dblclick" { 2 } else { 1 };
+        for _ in 0..times {
+          enigo
+            .button(button, Direction::Click)
+            .map_err(|e| e.to_string())?;
+        }
       }
       "scroll" => {
         let delta = event.delta_y.unwrap_or(-120);
-        format!(
-          r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DeskBridgeInput {{ [DllImport(\"user32.dll\")] public static extern void mouse_event(int dwFlags, int dx, int dy, int dwData, int dwExtraInfo); }}'; [DeskBridgeInput]::mouse_event(0x0800,0,0,{delta},0)"#
-        )
+        enigo
+          .scroll(delta / 120, enigo::Axis::Vertical)
+          .map_err(|e| e.to_string())?;
       }
       "key" => {
-        let key = event.key.unwrap_or_default().replace('\'', "");
+        let key = event.key.unwrap_or_default();
         if key.is_empty() {
           return Err("Missing key".into());
         }
-        format!(
-          r#"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{key}')"#
-        )
+        // Best-effort mapping for common keys; fall back to unicode text.
+        match key.to_lowercase().as_str() {
+          "enter" | "return" => enigo.key(Key::Return, Direction::Click).map_err(|e| e.to_string())?,
+          "esc" | "escape" => enigo.key(Key::Escape, Direction::Click).map_err(|e| e.to_string())?,
+          "tab" => enigo.key(Key::Tab, Direction::Click).map_err(|e| e.to_string())?,
+          "backspace" => enigo.key(Key::Backspace, Direction::Click).map_err(|e| e.to_string())?,
+          _ => enigo.text(&key).map_err(|e| e.to_string())?,
+        }
       }
       _ => return Err(format!("Unsupported input action: {action}")),
-    };
-    run_windows_command(
-      "powershell.exe",
-      &["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script],
-    )
+    }
+    Ok(())
   }
   #[cfg(not(windows))]
   {
@@ -312,27 +349,21 @@ fn resolve_screen_point(x: f64, y: f64) -> (i32, i32) {
 
 #[cfg(windows)]
 fn primary_screen_size() -> (i32, i32) {
-  use std::os::windows::process::CommandExt;
-  const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-  let output = std::process::Command::new("powershell.exe")
-    .args([
-      "-NoProfile",
-      "-WindowStyle",
-      "Hidden",
-      "-Command",
-      "Add-Type -AssemblyName System.Windows.Forms; Write-Output \"$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)|$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)\"",
-    ])
-    .creation_flags(CREATE_NO_WINDOW)
-    .output();
-  if let Ok(out) = output {
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().last().unwrap_or("1920|1080");
-    let parts: Vec<&str> = line.trim().split('|').collect();
-    let w = parts.first().and_then(|v| v.parse().ok()).unwrap_or(1920);
-    let h = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(1080);
-    return (w, h);
+  #[link(name = "user32")]
+  unsafe extern "system" {
+    fn GetSystemMetrics(n_index: i32) -> i32;
   }
-  (1920, 1080)
+  const SM_CXSCREEN: i32 = 0;
+  const SM_CYSCREEN: i32 = 1;
+  unsafe {
+    let w = GetSystemMetrics(SM_CXSCREEN);
+    let h = GetSystemMetrics(SM_CYSCREEN);
+    if w > 0 && h > 0 {
+      (w, h)
+    } else {
+      (1920, 1080)
+    }
+  }
 }
 
 fn run_windows_command(program: &str, args: &[&str]) -> Result<(), String> {
@@ -407,6 +438,8 @@ pub fn run() {
     .plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())
     .invoke_handler(tauri::generate_handler![
       get_system_info,
+      read_boot_login,
+      clear_boot_login,
       lock_workstation,
       shutdown_pc,
       restart_pc,

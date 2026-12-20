@@ -56,6 +56,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  refresh: (refreshToken: string) =>
+    request<AuthResponse>('/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ refreshToken }),
+    }),
   register: (email: string, password: string, displayName: string) =>
     request<AuthResponse>('/auth/register', {
       method: 'POST',
@@ -92,6 +97,11 @@ export const api = {
     request<SessionResponse>(`/sessions/${sessionId}/reject`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    }, token),
+  terminateSession: (token: string, sessionId: string, reason?: string) =>
+    request<SessionResponse>(`/sessions/${sessionId}/terminate`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason ?? 'terminated' }),
     }, token),
   heartbeat: (deviceId: string, deviceKey: string) =>
     request<DeviceResponse>(`/devices/${deviceId}/heartbeat`, {

@@ -64,8 +64,30 @@ function App() {
       if (!cancelled) {
         setSession(existingSession)
         setDevice(existingDevice)
-        if (!existingSession) setScreen('login')
-        else if (!existingDevice) setScreen('pair')
+        if (!existingSession) {
+          // Optional LOCALAPPDATA/DeskBridge/boot-login.json for unattended agent sign-in.
+          try {
+            const boot = await invoke<{ email: string; password: string } | null>('read_boot_login')
+            if (boot?.email && boot.password) {
+              const auth = await api.login(boot.email, boot.password)
+              const next: AgentSession = {
+                accessToken: auth.accessToken,
+                refreshToken: auth.refreshToken,
+                userId: auth.userId,
+                email: auth.email,
+                displayName: auth.displayName,
+              }
+              saveSession(next)
+              setSession(next)
+              await invoke('clear_boot_login').catch(() => undefined)
+              setScreen(existingDevice ? 'agent' : 'pair')
+              return
+            }
+          } catch {
+            // fall through to login UI
+          }
+          setScreen('login')
+        } else if (!existingDevice) setScreen('pair')
         else setScreen('agent')
       }
     })()
@@ -105,9 +127,8 @@ function App() {
     publishingSessionIdRef.current = sessionId
     setShareHint('Silent capture started (no share picker)…')
     try {
-      // Hide first so the phone does not see the agent UI in the stream.
-      await getCurrentWindow().hide()
       const next = new NativeScreenPublisher(sessionId, activeSession.accessToken)
+      // Start capture + camera before hide so webcam permission/device access works.
       await next.start()
       setPublisher((prev) => {
         void prev?.stop()
@@ -115,6 +136,7 @@ function App() {
       })
       setSharingActive(true)
       setShareHint('Sharing whole desktop silently — agent in tray.')
+      await getCurrentWindow().hide()
     } catch (err) {
       publishingSessionIdRef.current = null
       setSharingActive(false)
@@ -125,6 +147,38 @@ function App() {
       startingShareRef.current = false
     }
   }, [])
+
+  // Keep access JWT fresh — 15m TTL otherwise silent share dies after login.
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+  useEffect(() => {
+    if (!session?.refreshToken) return
+    let stopped = false
+    const refresh = async () => {
+      const current = sessionRef.current
+      if (!current?.refreshToken) return
+      try {
+        const next = await api.refresh(current.refreshToken)
+        if (stopped) return
+        const updated: AgentSession = {
+          ...current,
+          accessToken: next.accessToken,
+          refreshToken: next.refreshToken,
+        }
+        saveSession(updated)
+        setSession(updated)
+        publisher?.updateToken(next.accessToken)
+      } catch {
+        // keep current token until next tick
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 8 * 60 * 1000)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+    }
+  }, [session?.refreshToken, publisher])
 
   useEffect(() => {
     if (screen !== 'agent' || !session || !device) return
@@ -191,13 +245,20 @@ function App() {
           }
         }
 
-        const live = (await api.listSessions(accessToken)).filter(
-          (s) =>
-            s.deviceId === deviceId &&
-            (s.status === 'APPROVED' || s.status === 'ACTIVE') &&
-            s.screenAuthorized,
-        )
+        const live = (await api.listSessions(accessToken))
+          .filter(
+            (s) =>
+              s.deviceId === deviceId &&
+              (s.status === 'APPROVED' || s.status === 'ACTIVE') &&
+              s.screenAuthorized,
+          )
+          // Always attach to the newest phone session (not a stale leftover).
+          .sort((a, b) => String(b.createdAt ?? b.id).localeCompare(String(a.createdAt ?? a.id)))
         const target = live[0]
+        // End older leftover sessions so the phone and agent stay on one stream.
+        for (const stale of live.slice(1)) {
+          void api.terminateSession(accessToken, stale.id, 'superseded').catch(() => undefined)
+        }
         if (target && publishingSessionIdRef.current !== target.id && !stopped) {
           await startSharing(session, target.id)
         }
@@ -470,8 +531,6 @@ function App() {
 }
 
 function LoginForm({ onSubmit }: { onSubmit: (email: string, password: string) => Promise<void> }) {
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   return (
     <section className="panel">
@@ -480,6 +539,11 @@ function LoginForm({ onSubmit }: { onSubmit: (email: string, password: string) =
         className="form"
         onSubmit={async (e) => {
           e.preventDefault()
+          const form = e.currentTarget
+          const data = new FormData(form)
+          // Read from DOM/FormData so OS-injected keystrokes still work in WebView2.
+          const email = String(data.get('email') ?? '')
+          const password = String(data.get('password') ?? '')
           setBusy(true)
           try {
             await onSubmit(email, password)
@@ -490,11 +554,11 @@ function LoginForm({ onSubmit }: { onSubmit: (email: string, password: string) =
       >
         <label>
           Email
-          <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required />
+          <input name="email" type="email" defaultValue="bannysukumar@gmail.com" required />
         </label>
         <label>
           Password
-          <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" required />
+          <input name="password" type="password" required autoComplete="current-password" />
         </label>
         <button type="submit" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}

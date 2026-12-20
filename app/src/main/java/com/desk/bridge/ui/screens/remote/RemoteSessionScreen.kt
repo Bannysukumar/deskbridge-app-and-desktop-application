@@ -46,6 +46,7 @@ import com.desk.bridge.data.model.SessionResponse
 import com.desk.bridge.webrtc.FrameClient
 import com.desk.bridge.webrtc.SignalClient
 import com.desk.bridge.webrtc.SignalMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -107,7 +108,7 @@ fun RemoteSessionScreen(
                     val bmp = withContext(Dispatchers.Default) {
                         BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size)
                     }
-                    if (bmp != null) {
+                    if (bmp != null && isActive) {
                         frameBitmap = bmp
                         frameWidth = frame.width.takeIf { it > 0 } ?: bmp.width
                         frameHeight = frame.height.takeIf { it > 0 } ?: bmp.height
@@ -115,8 +116,10 @@ fun RemoteSessionScreen(
                         error = null
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
-                error = ex.message
+                if (isActive) error = ex.message
             }
             delay(40)
         }
@@ -133,10 +136,12 @@ fun RemoteSessionScreen(
                     val bmp = withContext(Dispatchers.Default) {
                         BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size)
                     }
-                    if (bmp != null) {
+                    if (bmp != null && isActive) {
                         cameraBitmap = bmp
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (_: Exception) {
             }
             delay(80)
@@ -198,7 +203,13 @@ fun RemoteSessionScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(status)
+            Text(
+                if (frameBitmap != null && frameWidth > 0) {
+                    "Live · ${frameWidth}×${frameHeight}"
+                } else {
+                    status
+                }
+            )
             Text(metrics, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
@@ -284,20 +295,30 @@ fun RemoteSessionScreen(
                 }
 
                 val cam = cameraBitmap
-                if (cam != null) {
-                    Image(
-                        bitmap = cam.asImageBitmap(),
-                        contentDescription = "PC camera",
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                            .width(128.dp)
-                            .height(96.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                            .background(Color.Black),
-                        contentScale = ContentScale.Crop
-                    )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .width(148.dp)
+                        .height(110.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .background(Color(0xFF102028))
+                ) {
+                    if (cam != null) {
+                        Image(
+                            bitmap = cam.asImageBitmap(),
+                            contentDescription = "PC camera",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Text(
+                            text = "PC cam…",
+                            color = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
                 }
             }
 

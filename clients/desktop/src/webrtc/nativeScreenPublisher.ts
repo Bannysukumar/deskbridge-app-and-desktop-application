@@ -24,10 +24,14 @@ export class NativeScreenPublisher {
   private cameraVideo: HTMLVideoElement | null = null
   private cameraCanvas: HTMLCanvasElement | null = null
   private readonly sessionId: string
-  private readonly accessToken: string
+  private accessToken: string
 
   constructor(sessionId: string, accessToken: string) {
     this.sessionId = sessionId
+    this.accessToken = accessToken
+  }
+
+  updateToken(accessToken: string) {
     this.accessToken = accessToken
   }
 
@@ -36,22 +40,25 @@ export class NativeScreenPublisher {
     this.running = true
 
     await invoke('start_screen_capture', { maxWidth: 960, quality: 52 })
+    // Camera must start while the webview is still allowed to access devices.
+    await this.startCamera()
 
     this.screenTimer = window.setInterval(() => {
       void this.pushScreen()
     }, 55)
 
-    void this.startCamera().then(() => {
+    if (this.cameraVideo) {
       this.cameraTimer = window.setInterval(() => {
         void this.pushCamera()
       }, 120)
-    })
+    }
 
     this.signalTimer = window.setInterval(() => {
       void this.pollSignals()
     }, 200)
 
     await this.pushScreen()
+    if (this.cameraVideo) await this.pushCamera()
   }
 
   async stop(): Promise<void> {

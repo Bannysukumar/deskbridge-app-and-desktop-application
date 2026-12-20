@@ -111,6 +111,19 @@ public class DeviceService {
         }
         String ownerId = presenceService.getPairingOwner(code).orElse(pairing.getOwnerId());
 
+        // Replace prior agents for the same hostname so the phone does not show duplicates.
+        String hostname = request.getHostname() == null ? "" : request.getHostname().trim();
+        if (!hostname.isBlank()) {
+            for (Device existing : deviceRepository.findByOwnerIdAndStatusNotOrderByUpdatedAtDesc(ownerId, DeviceStatus.REVOKED)) {
+                if (hostname.equalsIgnoreCase(String.valueOf(existing.getHostname()))) {
+                    existing.setStatus(DeviceStatus.REVOKED);
+                    existing.setUpdatedAt(Instant.now());
+                    deviceRepository.save(existing);
+                    presenceService.markOffline(existing.getId());
+                }
+            }
+        }
+
         Device device = new Device();
         device.setOwnerId(ownerId);
         device.setDeviceKey(UUID.randomUUID().toString());

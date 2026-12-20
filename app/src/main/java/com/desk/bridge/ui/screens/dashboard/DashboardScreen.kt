@@ -44,6 +44,12 @@ fun DashboardScreen(
 ) {
     var devices by remember { mutableStateOf<List<DeviceResponse>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
+    val sortedDevices = remember(devices) {
+        devices.sortedWith(
+            compareByDescending<DeviceResponse> { it.status.equals("ONLINE", ignoreCase = true) }
+                .thenByDescending { it.lastSeenAt ?: "" }
+        )
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -108,8 +114,8 @@ fun DashboardScreen(
                     }
                 }
             }
-            items(devices.size) { index ->
-                val device = devices[index]
+            items(sortedDevices.size) { index ->
+                val device = sortedDevices[index]
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
