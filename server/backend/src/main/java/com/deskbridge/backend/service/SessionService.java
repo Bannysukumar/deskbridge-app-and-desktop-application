@@ -133,6 +133,8 @@ public class SessionService {
         SessionResponse response = SessionResponse.from(session);
         eventPublisher.publishToUser(session.getOwnerId(), "session.terminated", response);
         eventPublisher.publishToUser(session.getRequesterUserId(), "session.terminated", response);
+        // Tell the Windows agent immediately so camera/screen capture stop when the phone leaves.
+        eventPublisher.publishToDevice(session.getDeviceId(), "session.terminated", response);
         return response;
     }
 

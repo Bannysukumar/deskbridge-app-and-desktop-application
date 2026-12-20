@@ -72,6 +72,13 @@ data class SessionResponse(
     val createdAt: String? = null
 )
 
+data class DiskMetricsDto(
+    val name: String? = null,
+    val totalBytes: Long? = null,
+    val usedBytes: Long? = null,
+    val freeBytes: Long? = null
+)
+
 data class DeviceMetricsResponse(
     val deviceId: String? = null,
     val cpuPercent: Double? = null,
@@ -79,6 +86,11 @@ data class DeviceMetricsResponse(
     val diskUsedPercent: Double? = null,
     val networkSendMbps: Double? = null,
     val networkRecvMbps: Double? = null,
+    val batteryPercent: Double? = null,
+    val batteryCharging: Boolean? = null,
+    val disks: List<DiskMetricsDto>? = null,
+    val networkType: String? = null,
+    val wifiSsid: String? = null,
     val status: String? = null
 )
 

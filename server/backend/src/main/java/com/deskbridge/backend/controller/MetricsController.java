@@ -57,6 +57,11 @@ public class MetricsController {
         metrics.setDiskUsedPercent(request.getDiskUsedPercent());
         metrics.setNetworkSendMbps(request.getNetworkSendMbps());
         metrics.setNetworkRecvMbps(request.getNetworkRecvMbps());
+        metrics.setBatteryPercent(request.getBatteryPercent());
+        metrics.setBatteryCharging(request.getBatteryCharging());
+        metrics.setDisks(request.getDisks());
+        metrics.setNetworkType(request.getNetworkType());
+        metrics.setWifiSsid(request.getWifiSsid());
         return ResponseEntity.ok(metricsRepository.save(metrics));
     }
 

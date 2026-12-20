@@ -21,6 +21,7 @@ import com.desk.bridge.ui.screens.onboarding.OnboardingScreen
 import com.desk.bridge.ui.screens.remote.RemoteSessionScreen
 import com.desk.bridge.ui.screens.settings.SettingsScreen
 import com.desk.bridge.ui.screens.splash.SplashScreen
+import com.desk.bridge.ui.screens.system.DeviceSystemInfoScreen
 import java.net.URLDecoder
 import kotlinx.coroutines.launch
 
@@ -100,7 +101,8 @@ fun DeskBridgeNavHost(
                 onDevices = { navController.navigate(Routes.Devices) },
                 onPair = { navController.navigate(Routes.PairDevice) },
                 onSettings = { navController.navigate(Routes.Settings) },
-                onRemote = { id, name -> navController.navigate(Routes.remote(id, name)) }
+                onRemote = { id, name -> navController.navigate(Routes.remote(id, name)) },
+                onSystemInfo = { id, name -> navController.navigate(Routes.systemInfo(id, name)) }
             )
         }
         composable(
@@ -121,6 +123,25 @@ fun DeskBridgeNavHost(
                 api = api,
                 accessToken = token.orEmpty(),
                 onClose = { navController.popBackStack() }
+            )
+        }
+        composable(
+            route = Routes.SystemInfo,
+            arguments = listOf(
+                navArgument("deviceId") { type = NavType.StringType },
+                navArgument("deviceName") { type = NavType.StringType }
+            )
+        ) { entry ->
+            val deviceId = entry.arguments?.getString("deviceId").orEmpty()
+            val deviceName = URLDecoder.decode(
+                entry.arguments?.getString("deviceName").orEmpty(),
+                Charsets.UTF_8
+            )
+            DeviceSystemInfoScreen(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                api = api,
+                onBack = { navController.popBackStack() }
             )
         }
         composable(Routes.Devices) {

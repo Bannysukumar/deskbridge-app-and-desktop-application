@@ -38,7 +38,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.desk.bridge.BuildConfig
 import com.desk.bridge.data.api.DeskBridgeApi
 import com.desk.bridge.data.model.CreateSessionRequest
@@ -46,6 +49,8 @@ import com.desk.bridge.data.model.SessionResponse
 import com.desk.bridge.webrtc.FrameClient
 import com.desk.bridge.webrtc.SignalClient
 import com.desk.bridge.webrtc.SignalMessage
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -66,6 +71,7 @@ fun RemoteSessionScreen(
     var status by remember { mutableStateOf("Requesting session…") }
     var error by remember { mutableStateOf<String?>(null) }
     var metrics by remember { mutableStateOf("Metrics: —") }
+    var batteryLabel by remember { mutableStateOf("Battery —") }
     var frameBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var cameraBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var frameWidth by remember { mutableStateOf(0) }
@@ -75,8 +81,27 @@ fun RemoteSessionScreen(
     val scope = rememberCoroutineScope()
     val signalClient = remember(accessToken) { SignalClient(BuildConfig.API_BASE_URL, accessToken) }
     val frameClient = remember(accessToken) { FrameClient(BuildConfig.API_BASE_URL, accessToken) }
+    val sessionIdRef = remember { AtomicReference<String?>(null) }
+    val endedRef = remember { AtomicBoolean(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun endRemoteSession(reason: String) {
+        val id = sessionIdRef.get() ?: return
+        if (!endedRef.compareAndSet(false, true)) return
+        // Independent of Compose scope so Home / process death still tear down camera share.
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                signalClient.post(
+                    id,
+                    SignalMessage(type = "hangup", sessionId = id)
+                )
+            }
+            runCatching { api.terminateSession(id) }
+        }
+    }
 
     LaunchedEffect(deviceId) {
+        endedRef.set(false)
         try {
             session = api.createSession(
                 CreateSessionRequest(
@@ -86,6 +111,7 @@ fun RemoteSessionScreen(
                     requestCamera = true
                 )
             )
+            sessionIdRef.set(session?.id)
             status = when (session?.status) {
                 "APPROVED", "ACTIVE" -> "Connecting to desktop…"
                 else -> "Waiting for PC approval (${session?.status})"
@@ -94,6 +120,10 @@ fun RemoteSessionScreen(
             error = ex.message
             status = "Failed to create session"
         }
+    }
+
+    LaunchedEffect(session?.id) {
+        sessionIdRef.set(session?.id)
     }
 
     LaunchedEffect(session?.id, session?.status) {
@@ -165,11 +195,17 @@ fun RemoteSessionScreen(
                         }
                     }
                 }
-                metrics = try {
+                try {
                     val m = api.latestMetrics(deviceId)
-                    "CPU ${m.cpuPercent ?: "—"}% · RAM ${m.ramUsedPercent ?: "—"}%"
+                    metrics = "CPU ${m.cpuPercent?.toInt() ?: "—"}% · RAM ${m.ramUsedPercent?.toInt() ?: "—"}%"
+                    batteryLabel = when {
+                        m.batteryPercent != null && m.batteryCharging == true ->
+                            "Battery ${m.batteryPercent.toInt()}% · charging"
+                        m.batteryPercent != null ->
+                            "Battery ${m.batteryPercent.toInt()}%"
+                        else -> "Battery —"
+                    }
                 } catch (_: Exception) {
-                    metrics
                 }
             } catch (_: Exception) {
             }
@@ -177,20 +213,32 @@ fun RemoteSessionScreen(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            session?.id?.let { id ->
-                scope.launch {
-                    runCatching {
-                        signalClient.post(
-                            id,
-                            SignalMessage(type = "hangup", sessionId = id)
-                        )
-                    }
-                    runCatching { api.terminateSession(id) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    // Home / app switch / screen off: stop desktop camera + share.
+                    endRemoteSession("mobile_background")
                 }
+                Lifecycle.Event.ON_START -> {
+                    if (endedRef.get()) {
+                        onClose()
+                    }
+                }
+                else -> Unit
             }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            endRemoteSession("mobile_leave")
+        }
+    }
+
+    val liveLabel = if (frameBitmap != null && frameWidth > 0) {
+        "Live · ${frameWidth}×${frameHeight}"
+    } else {
+        status
     }
 
     Scaffold(
@@ -203,13 +251,8 @@ fun RemoteSessionScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                if (frameBitmap != null && frameWidth > 0) {
-                    "Live · ${frameWidth}×${frameHeight}"
-                } else {
-                    status
-                }
-            )
+            Text(liveLabel)
+            Text(batteryLabel, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
             Text(metrics, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
@@ -333,7 +376,13 @@ fun RemoteSessionScreen(
                     scope.launch { runCatching { api.shutdownDevice(deviceId) } }
                 }) { Text("Shutdown") }
             }
-            Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    endRemoteSession("user_end")
+                    onClose()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text("End session")
             }
         }

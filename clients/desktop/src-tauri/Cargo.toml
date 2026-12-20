@@ -28,3 +28,4 @@ xcap = "0.0.14"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 base64 = "0.22"
 enigo = "0.3"
+ureq = { version = "2.12", default-features = false, features = ["json"] }

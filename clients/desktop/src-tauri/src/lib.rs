@@ -13,7 +13,17 @@ struct SystemInfo {
   agent_version: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DiskSnapshot {
+  name: String,
+  // f64 avoids JS BigInt IPC issues with large u64 values.
+  total_bytes: f64,
+  used_bytes: f64,
+  free_bytes: f64,
+}
+
+#[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MetricsSnapshot {
   cpu_percent: f64,
@@ -21,6 +31,16 @@ struct MetricsSnapshot {
   disk_used_percent: f64,
   network_send_mbps: f64,
   network_recv_mbps: f64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  battery_percent: Option<f64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  battery_charging: Option<bool>,
+  #[serde(default)]
+  disks: Vec<DiskSnapshot>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  network_type: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  wifi_ssid: Option<String>,
 }
 
 #[tauri::command]
@@ -49,6 +69,49 @@ fn clear_boot_login() -> Result<(), String> {
   Ok(())
 }
 
+#[derive(serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BootDevice {
+  device_id: String,
+  device_key: String,
+  name: String,
+  unattended_access_enabled: bool,
+}
+
+#[tauri::command]
+fn read_boot_device() -> Option<BootDevice> {
+  let path = std::env::var_os("LOCALAPPDATA")
+    .map(std::path::PathBuf::from)
+    .map(|p| p.join("DeskBridge").join("boot-device.json"))?;
+  let raw = std::fs::read_to_string(path).ok()?;
+  serde_json::from_str(&raw).ok()
+}
+
+#[tauri::command]
+fn clear_boot_device() -> Result<(), String> {
+  if let Some(path) = std::env::var_os("LOCALAPPDATA")
+    .map(std::path::PathBuf::from)
+    .map(|p| p.join("DeskBridge").join("boot-device.json"))
+  {
+    let _ = std::fs::remove_file(path);
+  }
+  Ok(())
+}
+
+#[tauri::command]
+fn write_agent_debug(name: String, contents: String) -> Result<(), String> {
+  let dir = std::env::var_os("LOCALAPPDATA")
+    .map(std::path::PathBuf::from)
+    .map(|p| p.join("DeskBridge"))
+    .ok_or_else(|| "LOCALAPPDATA missing".to_string())?;
+  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+  let safe = name
+    .chars()
+    .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
+    .collect::<String>();
+  std::fs::write(dir.join(safe), contents).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn get_system_info() -> SystemInfo {
   let hostname = hostname::get()
@@ -64,23 +127,23 @@ fn get_system_info() -> SystemInfo {
 }
 
 #[tauri::command]
-fn lock_workstation() -> Result<(), String> {
-  run_windows_command("rundll32.exe", &["user32.dll,LockWorkStation"])
+async fn lock_workstation() -> Result<(), String> {
+  run_windows_command_async("rundll32.exe", &["user32.dll,LockWorkStation"]).await
 }
 
 #[tauri::command]
-fn shutdown_pc() -> Result<(), String> {
-  run_windows_command("shutdown.exe", &["/s", "/t", "0"])
+async fn shutdown_pc() -> Result<(), String> {
+  run_windows_command_async("shutdown.exe", &["/s", "/t", "0"]).await
 }
 
 #[tauri::command]
-fn restart_pc() -> Result<(), String> {
-  run_windows_command("shutdown.exe", &["/r", "/t", "0"])
+async fn restart_pc() -> Result<(), String> {
+  run_windows_command_async("shutdown.exe", &["/r", "/t", "0"]).await
 }
 
 #[tauri::command]
-fn sleep_pc() -> Result<(), String> {
-  run_windows_command(
+async fn sleep_pc() -> Result<(), String> {
+  run_windows_command_async(
     "powershell.exe",
     &[
       "-NoProfile",
@@ -90,11 +153,12 @@ fn sleep_pc() -> Result<(), String> {
       "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend',$false,$false) | Out-Null",
     ],
   )
+  .await
 }
 
 #[tauri::command]
-fn hibernate_pc() -> Result<(), String> {
-  run_windows_command("shutdown.exe", &["/h"])
+async fn hibernate_pc() -> Result<(), String> {
+  run_windows_command_async("shutdown.exe", &["/h"]).await
 }
 
 #[derive(serde::Deserialize)]
@@ -113,10 +177,7 @@ struct InputEvent {
   delta_y: Option<i32>,
 }
 
-/// Injects authorized mouse/keyboard events via Enigo (fast native SendInput).
-/// x/y may be absolute pixels or normalized 0..1 fractions of the primary screen.
-#[tauri::command]
-fn inject_input(event: InputEvent) -> Result<(), String> {
+fn inject_input_inner(event: InputEvent) -> Result<(), String> {
   #[cfg(windows)]
   {
     use enigo::{
@@ -174,6 +235,15 @@ fn inject_input(event: InputEvent) -> Result<(), String> {
     let _ = event;
     Err("Input injection is Windows-only".into())
   }
+}
+
+/// Injects authorized mouse/keyboard events via Enigo (fast native SendInput).
+/// Runs off the UI thread so rapid remote taps cannot hang the agent window.
+#[tauri::command]
+async fn inject_input(event: InputEvent) -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(move || inject_input_inner(event))
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Serialize, Clone)]
@@ -248,6 +318,7 @@ fn start_screen_capture(max_width: u32, quality: u8) -> Result<(), String> {
   if hub.running.swap(true, Ordering::SeqCst) {
     return Ok(());
   }
+  // Do NOT capture on the caller thread — that freezes the WebView ("Not Responding").
   thread::spawn(move || {
     while screen_hub().running.load(Ordering::SeqCst) {
       match encode_monitor_jpeg(max_width, quality) {
@@ -262,12 +333,6 @@ fn start_screen_capture(max_width: u32, quality: u8) -> Result<(), String> {
       thread::sleep(Duration::from_millis(40));
     }
   });
-  // Warm the first frame before returning when possible.
-  if let Ok(frame) = encode_monitor_jpeg(max_width, quality) {
-    if let Ok(mut guard) = hub.latest.lock() {
-      *guard = Some(frame);
-    }
-  }
   Ok(())
 }
 
@@ -297,39 +362,179 @@ fn capture_screen_jpeg(max_width: u32, quality: u8) -> Result<ScreenFrame, Strin
   encode_monitor_jpeg(max_width, quality)
 }
 
+fn publish_device_metrics_inner(device_id: String, device_key: String) -> Result<String, String> {
+  let json = collect_metrics_snapshot_json()?;
+  let url = format!("http://127.0.0.1:8080/api/v1/devices/{device_id}/metrics");
+  let resp = ureq::post(&url)
+    .set("Content-Type", "application/json")
+    .set("X-Device-Key", &device_key)
+    .send_string(&json)
+    .map_err(|e| e.to_string())?;
+  if !(200..300).contains(&resp.status()) {
+    return Err(format!("metrics HTTP {}", resp.status()));
+  }
+  if let Some(dir) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
+    let dir = dir.join("DeskBridge");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+      dir.join("metrics-publish-ok.txt"),
+      format!("native ok status={}", resp.status()),
+    );
+  }
+  Ok(json)
+}
+
+/// Heavy PowerShell + HTTP — always run via spawn_blocking so the UI stays responsive.
 #[tauri::command]
-fn get_metrics_snapshot() -> Result<MetricsSnapshot, String> {
+async fn publish_device_metrics(device_id: String, device_key: String) -> Result<String, String> {
+  tauri::async_runtime::spawn_blocking(move || publish_device_metrics_inner(device_id, device_key))
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Returns metrics as a JSON string so large disk byte values never go through JS BigInt IPC.
+#[tauri::command]
+async fn get_metrics_snapshot() -> Result<String, String> {
+  tauri::async_runtime::spawn_blocking(collect_metrics_snapshot_json)
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn collect_metrics_snapshot_json() -> Result<String, String> {
+  // Only one PowerShell metrics scrape at a time — overlapping scrapes freeze the agent.
+  static METRICS_LOCK: Mutex<()> = Mutex::new(());
+  let _guard = METRICS_LOCK
+    .lock()
+    .map_err(|_| "metrics lock poisoned".to_string())?;
   #[cfg(windows)]
   {
     let script = r#"
-$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+$ErrorActionPreference = 'SilentlyContinue'
+$cpu = [math]::Round(((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average), 2)
 $os = Get-CimInstance Win32_OperatingSystem
 $ram = [math]::Round((($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize) * 100, 2)
-$disk = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'")
-$diskPct = if ($disk.Size -gt 0) { [math]::Round((($disk.Size - $disk.FreeSpace) / $disk.Size) * 100, 2) } else { 0 }
-Write-Output "$cpu|$ram|$diskPct|0|0"
+$disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {
+  $total = [int64]($_.Size)
+  $free = [int64]($_.FreeSpace)
+  if ($total -le 0) { return }
+  [ordered]@{
+    name = [string]$_.DeviceID
+    totalBytes = $total
+    usedBytes = ($total - $free)
+    freeBytes = $free
+  }
+})
+$primary = $disks | Where-Object { $_.name -eq 'C:' } | Select-Object -First 1
+if (-not $primary) { $primary = $disks | Select-Object -First 1 }
+$diskPct = if ($primary -and $primary.totalBytes -gt 0) {
+  [math]::Round(($primary.usedBytes / $primary.totalBytes) * 100, 2)
+} else { 0 }
+$batt = Get-CimInstance Win32_Battery | Select-Object -First 1
+$batteryPercent = $null
+$batteryCharging = $null
+if ($batt) {
+  $batteryPercent = [double]$batt.EstimatedChargeRemaining
+  $batteryCharging = @(2,6,7,8,9) -contains [int]$batt.BatteryStatus
+}
+$wifiSsid = $null
+$netsh = netsh wlan show interfaces 2>$null
+if ($netsh) {
+  foreach ($line in $netsh) {
+    if ($line -match '^\s*SSID\s+:\s+(.+)$' -and $line -notmatch 'BSSID') {
+      $wifiSsid = $Matches[1].Trim()
+      if ($wifiSsid) { break }
+    }
+  }
+}
+$profile = Get-NetConnectionProfile | Select-Object -First 1
+$networkType = if ($wifiSsid) { 'wifi' }
+  elseif ($profile -and ($profile.InterfaceAlias -match 'Ethernet|eth|LAN')) { 'ethernet' }
+  elseif ($profile) { 'other' }
+  else { 'unknown' }
+[ordered]@{
+  cpuPercent = $cpu
+  ramUsedPercent = $ram
+  diskUsedPercent = $diskPct
+  networkSendMbps = 0
+  networkRecvMbps = 0
+  batteryPercent = $batteryPercent
+  batteryCharging = $batteryCharging
+  disks = $disks
+  networkType = $networkType
+  wifiSsid = $wifiSsid
+} | ConvertTo-Json -Compress -Depth 5
 "#;
-    let output = hidden_command("powershell.exe", &["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])?;
-    let text = String::from_utf8_lossy(&output);
-    let line = text.lines().last().unwrap_or("0|0|0|0|0");
-    let parts: Vec<&str> = line.trim().split('|').collect();
-    Ok(MetricsSnapshot {
-      cpu_percent: parts.first().and_then(|v| v.parse().ok()).unwrap_or(0.0),
-      ram_used_percent: parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0),
-      disk_used_percent: parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0),
-      network_send_mbps: parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0),
-      network_recv_mbps: parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(0.0),
-    })
+    // -File avoids PowerShell eating quotes when a large script is passed via -Command.
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!("deskbridge-metrics-{}.ps1", std::process::id()));
+    std::fs::write(&path, script.trim()).map_err(|e| e.to_string())?;
+    let path_str = path.to_string_lossy().to_string();
+    let (stdout, stderr, ok) = hidden_command_full(
+      "powershell.exe",
+      &["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", &path_str],
+    )?;
+    let _ = std::fs::remove_file(&path);
+    let text = String::from_utf8_lossy(&stdout);
+    let json = text
+      .lines()
+      .map(str::trim)
+      .filter(|l| l.starts_with('{'))
+      .last()
+      .unwrap_or("")
+      .to_string();
+    let debug_dir = std::env::var_os("LOCALAPPDATA")
+      .map(std::path::PathBuf::from)
+      .map(|p| p.join("DeskBridge"));
+    if json.is_empty() {
+      let err = format!(
+        "metrics empty (ok={ok}): stderr={}",
+        String::from_utf8_lossy(&stderr)
+      );
+      if let Some(dir) = &debug_dir {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join("metrics-error.txt"), &err);
+      }
+      return Err(err);
+    }
+    if let Err(e) = serde_json::from_str::<MetricsSnapshot>(&json) {
+      let err = format!(
+        "metrics parse: {e}; raw={json}; stderr={}",
+        String::from_utf8_lossy(&stderr)
+      );
+      if let Some(dir) = &debug_dir {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join("metrics-error.txt"), &err);
+      }
+      return Err(err);
+    }
+    if let Some(dir) = &debug_dir {
+      let _ = std::fs::create_dir_all(dir);
+      let _ = std::fs::write(dir.join("metrics-last.json"), &json);
+      let _ = std::fs::remove_file(dir.join("metrics-error.txt"));
+      let _ = std::fs::write(
+        dir.join("metrics-invoke-ok.txt"),
+        format!("returned_json_len={}", json.len()),
+      );
+    }
+    Ok(json)
   }
   #[cfg(not(windows))]
   {
-    Ok(MetricsSnapshot {
-      cpu_percent: 0.0,
-      ram_used_percent: 0.0,
-      disk_used_percent: 0.0,
-      network_send_mbps: 0.0,
-      network_recv_mbps: 0.0,
-    })
+    Ok(
+      serde_json::to_string(&MetricsSnapshot {
+        cpu_percent: 0.0,
+        ram_used_percent: 0.0,
+        disk_used_percent: 0.0,
+        network_send_mbps: 0.0,
+        network_recv_mbps: 0.0,
+        battery_percent: None,
+        battery_charging: None,
+        disks: vec![],
+        network_type: None,
+        wifi_ssid: None,
+      })
+      .unwrap_or_else(|_| "{}".into()),
+    )
   }
 }
 
@@ -378,8 +583,29 @@ fn run_windows_command(program: &str, args: &[&str]) -> Result<(), String> {
   }
 }
 
+async fn run_windows_command_async(program: &str, args: &[&str]) -> Result<(), String> {
+  let program = program.to_string();
+  let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+  tauri::async_runtime::spawn_blocking(move || {
+    let borrowed: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    run_windows_command(&program, &borrowed)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
 #[cfg(windows)]
 fn hidden_command(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+  let (stdout, stderr, ok) = hidden_command_full(program, args)?;
+  if ok {
+    Ok(stdout)
+  } else {
+    Err(String::from_utf8_lossy(&stderr).to_string())
+  }
+}
+
+#[cfg(windows)]
+fn hidden_command_full(program: &str, args: &[&str]) -> Result<(Vec<u8>, Vec<u8>, bool), String> {
   use std::os::windows::process::CommandExt;
   const CREATE_NO_WINDOW: u32 = 0x0800_0000;
   let output = std::process::Command::new(program)
@@ -387,11 +613,7 @@ fn hidden_command(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     .creation_flags(CREATE_NO_WINDOW)
     .output()
     .map_err(|e| e.to_string())?;
-  if output.status.success() {
-    Ok(output.stdout)
-  } else {
-    Err(String::from_utf8_lossy(&output.stderr).to_string())
-  }
+  Ok((output.stdout, output.stderr, output.status.success()))
 }
 
 fn build_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
@@ -440,12 +662,16 @@ pub fn run() {
       get_system_info,
       read_boot_login,
       clear_boot_login,
+      read_boot_device,
+      clear_boot_device,
+      write_agent_debug,
       lock_workstation,
       shutdown_pc,
       restart_pc,
       sleep_pc,
       hibernate_pc,
       get_metrics_snapshot,
+      publish_device_metrics,
       inject_input,
       capture_screen_jpeg,
       start_screen_capture,

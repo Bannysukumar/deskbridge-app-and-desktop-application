@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8080/api/v1'
+export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8080/api/v1'
 
 export type AuthResponse = {
   accessToken: string
@@ -123,6 +123,16 @@ export const api = {
       diskUsedPercent: number
       networkSendMbps: number
       networkRecvMbps: number
+      batteryPercent?: number | null
+      batteryCharging?: boolean | null
+      disks?: Array<{
+        name: string
+        totalBytes: number
+        usedBytes: number
+        freeBytes: number
+      }>
+      networkType?: string | null
+      wifiSsid?: string | null
     },
   ) =>
     request(`/devices/${deviceId}/metrics`, {
@@ -158,5 +168,3 @@ export const api = {
       body: JSON.stringify({ success, details }),
     }),
 }
-
-export { API_BASE }

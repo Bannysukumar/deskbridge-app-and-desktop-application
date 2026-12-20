@@ -1,6 +1,9 @@
 package com.deskbridge.backend.model;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import com.deskbridge.backend.dto.device.DiskMetricsDto;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -19,6 +22,11 @@ public class DeviceMetrics {
     private double diskUsedPercent;
     private double networkSendMbps;
     private double networkRecvMbps;
+    private Double batteryPercent;
+    private Boolean batteryCharging;
+    private List<DiskMetricsDto> disks = new ArrayList<>();
+    private String networkType;
+    private String wifiSsid;
     private Instant createdAt = Instant.now();
 
     public String getId() {
@@ -75,6 +83,46 @@ public class DeviceMetrics {
 
     public void setNetworkRecvMbps(double networkRecvMbps) {
         this.networkRecvMbps = networkRecvMbps;
+    }
+
+    public Double getBatteryPercent() {
+        return batteryPercent;
+    }
+
+    public void setBatteryPercent(Double batteryPercent) {
+        this.batteryPercent = batteryPercent;
+    }
+
+    public Boolean getBatteryCharging() {
+        return batteryCharging;
+    }
+
+    public void setBatteryCharging(Boolean batteryCharging) {
+        this.batteryCharging = batteryCharging;
+    }
+
+    public List<DiskMetricsDto> getDisks() {
+        return disks;
+    }
+
+    public void setDisks(List<DiskMetricsDto> disks) {
+        this.disks = disks != null ? disks : new ArrayList<>();
+    }
+
+    public String getNetworkType() {
+        return networkType;
+    }
+
+    public void setNetworkType(String networkType) {
+        this.networkType = networkType;
+    }
+
+    public String getWifiSsid() {
+        return wifiSsid;
+    }
+
+    public void setWifiSsid(String wifiSsid) {
+        this.wifiSsid = wifiSsid;
     }
 
     public Instant getCreatedAt() {

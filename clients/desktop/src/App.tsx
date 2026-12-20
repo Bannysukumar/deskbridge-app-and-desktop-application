@@ -42,6 +42,9 @@ function App() {
   const publishingSessionIdRef = useRef<string | null>(null)
   const startingShareRef = useRef(false)
   const unattendedReadyRef = useRef(false)
+  const sessionsBusyRef = useRef(false)
+  const commandsBusyRef = useRef(false)
+  const metricsBusyRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -60,7 +63,30 @@ function App() {
       }
 
       const existingSession = loadSession()
-      const existingDevice = loadDevice()
+      let existingDevice = loadDevice()
+      if (!existingDevice) {
+        try {
+          const bootDev = await invoke<{
+            deviceId: string
+            deviceKey: string
+            name: string
+            unattendedAccessEnabled: boolean
+          } | null>('read_boot_device')
+          if (bootDev?.deviceId && bootDev.deviceKey) {
+            const identity: DeviceIdentity = {
+              deviceId: bootDev.deviceId,
+              deviceKey: bootDev.deviceKey,
+              name: bootDev.name || 'PC',
+              unattendedAccessEnabled: bootDev.unattendedAccessEnabled,
+            }
+            saveDevice(identity)
+            existingDevice = identity
+            await invoke('clear_boot_device').catch(() => undefined)
+          }
+        } catch {
+          // ignore
+        }
+      }
       if (!cancelled) {
         setSession(existingSession)
         setDevice(existingDevice)
@@ -127,7 +153,15 @@ function App() {
     publishingSessionIdRef.current = sessionId
     setShareHint('Silent capture started (no share picker)…')
     try {
-      const next = new NativeScreenPublisher(sessionId, activeSession.accessToken)
+      const next = new NativeScreenPublisher(sessionId, activeSession.accessToken, () => {
+        // Hangup / stop: release camera immediately even before the next session poll.
+        if (publishingSessionIdRef.current === sessionId) {
+          publishingSessionIdRef.current = null
+          setSharingActive(false)
+          setShareHint(null)
+          setPublisher((prev) => (prev === next ? null : prev))
+        }
+      })
       // Start capture + camera before hide so webcam permission/device access works.
       await next.start()
       setPublisher((prev) => {
@@ -201,6 +235,8 @@ function App() {
     }
 
     const runCommands = async () => {
+      if (commandsBusyRef.current || stopped) return
+      commandsBusyRef.current = true
       try {
         const pending = await api.pendingCommands(deviceId, deviceKey)
         for (const cmd of pending) {
@@ -223,16 +259,30 @@ function App() {
         }
       } catch {
         // ignore poll errors
+      } finally {
+        commandsBusyRef.current = false
       }
     }
 
     const runSessions = async () => {
+      // Skip if previous poll still running — overlapping polls freeze the WebView.
+      if (sessionsBusyRef.current || stopped) return
+      sessionsBusyRef.current = true
       try {
         const sessions = await api.listSessions(accessToken)
         if (stopped) return
-        setPendingSessions(sessions.filter((s) => s.status === 'REQUESTED'))
+        const requested = sessions.filter((s) => s.status === 'REQUESTED')
+        setPendingSessions((prev) => {
+          if (
+            prev.length === requested.length &&
+            prev.every((p, i) => p.id === requested[i]?.id)
+          ) {
+            return prev
+          }
+          return requested
+        })
 
-        for (const s of sessions.filter((item) => item.status === 'REQUESTED')) {
+        for (const s of requested) {
           try {
             await api.approveSession(accessToken, s.id, {
               allowScreen: true,
@@ -272,41 +322,77 @@ function App() {
         }
       } catch {
         // ignore
+      } finally {
+        sessionsBusyRef.current = false
       }
     }
 
+    // Keep presence light — do not block the UI on PowerShell metrics.
     const heartbeat = async () => {
       try {
         await api.heartbeat(deviceId, deviceKey)
         if (!stopped) setPresence('online')
-        const snap = await invoke<{
-          cpuPercent: number
-          ramUsedPercent: number
-          diskUsedPercent: number
-          networkSendMbps: number
-          networkRecvMbps: number
-        }>('get_metrics_snapshot')
-        await api.publishMetrics(deviceId, deviceKey, snap)
-        if (!stopped) {
-          setMetricsLabel(
-            `CPU ${snap.cpuPercent.toFixed(0)}% · RAM ${snap.ramUsedPercent.toFixed(0)}% · Disk ${snap.diskUsedPercent.toFixed(0)}%`,
-          )
-        }
       } catch {
         if (!stopped) setPresence('offline')
       }
     }
 
+    const publishMetrics = async () => {
+      if (metricsBusyRef.current || stopped) return
+      metricsBusyRef.current = true
+      try {
+        const raw = await invoke<string>('publish_device_metrics', {
+          deviceId,
+          deviceKey,
+        })
+        const snap = JSON.parse(typeof raw === 'string' ? raw : JSON.stringify(raw)) as {
+          cpuPercent?: number
+          ramUsedPercent?: number
+          diskUsedPercent?: number
+          batteryPercent?: number | null
+          batteryCharging?: boolean | null
+          networkType?: string | null
+          wifiSsid?: string | null
+        }
+        if (!stopped) {
+          const batt =
+            snap.batteryPercent != null
+              ? ` · Batt ${Math.round(Number(snap.batteryPercent))}%${snap.batteryCharging ? '+' : ''}`
+              : ''
+          const net =
+            snap.networkType === 'wifi' && snap.wifiSsid
+              ? ` · Wi-Fi ${snap.wifiSsid}`
+              : snap.networkType
+                ? ` · ${snap.networkType}`
+                : ''
+          setMetricsLabel(
+            `CPU ${Number(snap.cpuPercent || 0).toFixed(0)}% · RAM ${Number(snap.ramUsedPercent || 0).toFixed(0)}% · Disk ${Number(snap.diskUsedPercent || 0).toFixed(0)}%${batt}${net}`,
+          )
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        void invoke('write_agent_debug', {
+          name: 'metrics-publish-error.txt',
+          contents: `${new Date().toISOString()} ${message}`,
+        }).catch(() => undefined)
+      } finally {
+        metricsBusyRef.current = false
+      }
+    }
+
     void heartbeat()
+    void publishMetrics()
     void runSessions()
     void runCommands()
-    const heartbeatTimer = window.setInterval(() => void heartbeat(), 30000)
-    // Fast session poll so phone gets first frame without multi-second wait.
-    const sessionTimer = window.setInterval(() => void runSessions(), 400)
-    const commandTimer = window.setInterval(() => void runCommands(), 2000)
+    const heartbeatTimer = window.setInterval(() => void heartbeat(), 20_000)
+    const metricsTimer = window.setInterval(() => void publishMetrics(), 45_000)
+    // Overlap-guarded poll; 700ms is enough for snappy phone connect without stacking work.
+    const sessionTimer = window.setInterval(() => void runSessions(), 700)
+    const commandTimer = window.setInterval(() => void runCommands(), 2500)
     return () => {
       stopped = true
       window.clearInterval(heartbeatTimer)
+      window.clearInterval(metricsTimer)
       window.clearInterval(sessionTimer)
       window.clearInterval(commandTimer)
     }

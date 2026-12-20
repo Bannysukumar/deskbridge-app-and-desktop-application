@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.desk.bridge.data.api.DeskBridgeApi
+import com.desk.bridge.data.model.DeviceMetricsResponse
 import com.desk.bridge.data.model.DeviceResponse
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -40,9 +43,11 @@ fun DashboardScreen(
     onDevices: () -> Unit,
     onPair: () -> Unit,
     onSettings: () -> Unit,
-    onRemote: (deviceId: String, deviceName: String) -> Unit
+    onRemote: (deviceId: String, deviceName: String) -> Unit,
+    onSystemInfo: (deviceId: String, deviceName: String) -> Unit
 ) {
     var devices by remember { mutableStateOf<List<DeviceResponse>>(emptyList()) }
+    var metricsByDevice by remember { mutableStateOf<Map<String, DeviceMetricsResponse>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     val sortedDevices = remember(devices) {
         devices.sortedWith(
@@ -54,8 +59,14 @@ fun DashboardScreen(
     LaunchedEffect(Unit) {
         while (true) {
             try {
-                devices = api.listDevices()
+                val list = api.listDevices()
+                devices = list
                 error = null
+                val next = mutableMapOf<String, DeviceMetricsResponse>()
+                for (device in list) {
+                    runCatching { api.latestMetrics(device.id) }.getOrNull()?.let { next[device.id] = it }
+                }
+                metricsByDevice = next
             } catch (ex: Exception) {
                 error = ex.message ?: "Unable to load devices"
             }
@@ -116,22 +127,39 @@ fun DashboardScreen(
             }
             items(sortedDevices.size) { index ->
                 val device = sortedDevices[index]
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onRemote(device.id, device.name) }
-                ) {
+                val metrics = metricsByDevice[device.id]
+                Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(device.name, fontWeight = FontWeight.SemiBold)
                         Text("Status: ${device.status}")
                         device.hostname?.let { Text("Host: $it") }
-                        Text("Tap to request remote session", color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            batteryLabel(metrics),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { onRemote(device.id, device.name) }) {
+                                Text("Remote")
+                            }
+                            OutlinedButton(onClick = { onSystemInfo(device.id, device.name) }) {
+                                Text("System info")
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+private fun batteryLabel(metrics: DeviceMetricsResponse?): String {
+    val pct = metrics?.batteryPercent
+    return when {
+        pct != null && metrics?.batteryCharging == true -> "Battery ${pct.toInt()}% · charging"
+        pct != null -> "Battery ${pct.toInt()}%"
+        else -> "Battery —"
     }
 }

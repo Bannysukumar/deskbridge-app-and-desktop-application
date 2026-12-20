@@ -25,10 +25,13 @@ export class NativeScreenPublisher {
   private cameraCanvas: HTMLCanvasElement | null = null
   private readonly sessionId: string
   private accessToken: string
+  private readonly onStopped?: () => void
+  private stoppedNotified = false
 
-  constructor(sessionId: string, accessToken: string) {
+  constructor(sessionId: string, accessToken: string, onStopped?: () => void) {
     this.sessionId = sessionId
     this.accessToken = accessToken
+    this.onStopped = onStopped
   }
 
   updateToken(accessToken: string) {
@@ -74,6 +77,10 @@ export class NativeScreenPublisher {
     this.cameraVideo = null
     this.cameraCanvas = null
     await invoke('stop_screen_capture').catch(() => undefined)
+    if (!this.stoppedNotified) {
+      this.stoppedNotified = true
+      this.onStopped?.()
+    }
   }
 
   private async startCamera() {
