@@ -1,0 +1,17 @@
+# Local development overrides — exposes Mongo/Redis on localhost for IDE tooling.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mongodb redis
+
+services:
+  mongodb:
+    ports:
+      - "27017:27017"
+
+  redis:
+    ports:
+      - "6379:6379"
+
+  backend:
+    profiles: ["full"]
+
+  coturn:
+    profiles: ["full"]

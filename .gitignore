@@ -1,0 +1,63 @@
+# ---- Android (existing) ----
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+**/build/
+app/build/
+
+# ---- IDE / OS ----
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+
+# ---- Secrets / env ----
+.env
+.env.local
+.env.production
+**/firebase-service-account*.json
+**/fcm-service-account*.json
+*.pem
+*.key
+*.p12
+*.jks
+secrets/
+credentials.json
+
+# ---- Java / Maven ----
+server/backend/target/
+server/backend/.mvn/wrapper/maven-wrapper.jar.bak
+
+# ---- Node / frontend ----
+node_modules/
+dist/
+dist-ssr/
+*.local
+admin/web/dist/
+clients/desktop/dist/
+
+# ---- Tauri / Rust ----
+clients/desktop/src-tauri/target/
+clients/desktop/src-tauri/gen/
+
+# ---- Docker / data ----
+backups/
+*.archive
+infrastructure/docker/data/
+
+# ---- Logs / coverage ----
+*.log
+coverage/
+.nyc_output/

@@ -1,0 +1,37 @@
+# Example Nginx reverse-proxy snippets for aaPanel.
+# Do NOT replace aaPanel's main configs blindly.
+# Create site reverse-proxy rules in aaPanel UI (or include this file from the site config).
+
+# --- api.example.com -> Spring Boot on 127.0.0.1:8080 ---
+# location / {
+#     proxy_pass http://127.0.0.1:8080;
+#     proxy_http_version 1.1;
+#     proxy_set_header Host $host;
+#     proxy_set_header X-Real-IP $remote_addr;
+#     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#     proxy_set_header X-Forwarded-Proto $scheme;
+#     client_max_body_size 100m;
+# }
+#
+# location /ws/ {
+#     proxy_pass http://127.0.0.1:8080;
+#     proxy_http_version 1.1;
+#     proxy_set_header Upgrade $http_upgrade;
+#     proxy_set_header Connection "upgrade";
+#     proxy_set_header Host $host;
+#     proxy_set_header X-Real-IP $remote_addr;
+#     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#     proxy_set_header X-Forwarded-Proto $scheme;
+#     proxy_read_timeout 3600s;
+#     proxy_send_timeout 3600s;
+# }
+
+# --- admin.example.com -> static admin build (or optional container) ---
+# root /www/wwwroot/admin.example.com;
+# index index.html;
+# location / {
+#     try_files $uri $uri/ /index.html;
+# }
+
+# SSL certificates: issue via aaPanel Let's Encrypt for each domain.
+# TURN (turn.example.com) usually points DNS A record to the VPS; UDP ports are not proxied by Nginx.

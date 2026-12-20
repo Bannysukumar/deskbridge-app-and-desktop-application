@@ -1,0 +1,18 @@
+spring:
+  data:
+    mongodb:
+      uri: mongodb://localhost:27017/deskbridge
+    redis:
+      host: localhost
+      port: 6379
+      password:
+
+deskbridge:
+  cors:
+    # Include Tauri 2 webview origin so the Windows agent can call the API.
+    allowed-origins: >-
+      http://localhost:*,
+      http://127.0.0.1:*,
+      http://tauri.localhost,
+      https://tauri.localhost,
+      tauri://localhost
