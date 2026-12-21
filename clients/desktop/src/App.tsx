@@ -279,6 +279,7 @@ function App() {
             else if (cmd.type === 'RESTART') await invoke('restart_pc')
             else if (cmd.type === 'SLEEP') await invoke('sleep_pc')
             else if (cmd.type === 'HIBERNATE') await invoke('hibernate_pc')
+            else if (cmd.type === 'KEYBOARD_BACKLIGHT_ON') await invoke('keyboard_backlight_on')
             await api.completeCommand(deviceId, deviceKey, cmd.id, true)
           } catch (err) {
             await api.completeCommand(
@@ -446,7 +447,7 @@ function App() {
     const metricsTimer = window.setInterval(() => void publishMetrics(), 45_000)
     // Overlap-guarded poll; 700ms is enough for snappy phone connect without stacking work.
     const sessionTimer = window.setInterval(() => void runSessions(), 700)
-    const commandTimer = window.setInterval(() => void runCommands(), 2500)
+    const commandTimer = window.setInterval(() => void runCommands(), 1000)
     return () => {
       stopped = true
       window.clearInterval(heartbeatTimer)

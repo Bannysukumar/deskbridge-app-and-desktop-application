@@ -376,6 +376,14 @@ fun RemoteSessionScreen(
                     scope.launch { runCatching { api.shutdownDevice(deviceId) } }
                 }) { Text("Shutdown") }
             }
+            OutlinedButton(
+                onClick = {
+                    scope.launch { runCatching { api.keyboardBacklightOn(deviceId) } }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Keyboard light ON")
+            }
             Button(
                 onClick = {
                     endRemoteSession("user_end")

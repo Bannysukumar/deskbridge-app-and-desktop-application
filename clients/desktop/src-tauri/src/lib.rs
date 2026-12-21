@@ -161,6 +161,166 @@ async fn hibernate_pc() -> Result<(), String> {
   run_windows_command_async("shutdown.exe", &["/h"]).await
 }
 
+/// Turn keyboard backlight on (HP Victus/OMEN). Silent — no UAC on phone taps.
+/// Agent runs elevated (app.manifest); WMI works in-process without RunAs prompts.
+#[tauri::command]
+async fn keyboard_backlight_on() -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(keyboard_backlight_on_inner)
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn keyboard_backlight_on_inner() -> Result<(), String> {
+  #[cfg(windows)]
+  {
+    // HP Victus 15-fb3xxx (8DD0): white / zoned backlight via BIOS mailbox 0x20009.
+    // Must OFF→ON (not only set ON) or EC often leaves LEDs dark. Also paint zones white.
+    // Never Start-Process -Verb RunAs (that caused PowerShell UAC on phone taps).
+    let dir = std::env::var_os("LOCALAPPDATA")
+      .map(std::path::PathBuf::from)
+      .map(|p| p.join("DeskBridge"))
+      .ok_or_else(|| "LOCALAPPDATA missing".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let script = dir.join("keyboard-backlight-on.ps1");
+    // OmenMon SetBacklight uses hpqBIOSInt0 (out size 0). Int4/Int128 "succeed" on
+    // Victus 8DD0 but do not drive the white LEDs — Int0 is the call that lights them.
+    let ps = r#"
+$ErrorActionPreference = 'Stop'
+$sign = [byte[]](0x53,0x45,0x43,0x55)
+$bios = Get-CimInstance -ClassName 'hpqBIntM' -Namespace 'root\wmi'
+function Invoke-HpBios([uint32]$Command, [uint32]$CommandType, [byte[]]$Payload, [string]$OutSize) {
+  $props = @{
+    Command = $Command
+    CommandType = $CommandType
+    Sign = $sign
+    Size = [uint32]0
+  }
+  if ($null -ne $Payload) {
+    $props.hpqBData = $Payload
+    $props.Size = [uint32]$Payload.Length
+  }
+  $in = New-CimInstance -ClassName 'hpqBDataIn' -ClientOnly -Namespace 'root\wmi' -Property $props
+  $r = Invoke-CimMethod -InputObject $bios -MethodName ("hpqBIOSInt" + $OutSize) -Arguments @{ InData = [CimInstance]$in }
+  $rc = 0
+  if ($null -ne $r.OutData -and $null -ne $r.OutData.rwReturnCode) { $rc = [int]$r.OutData.rwReturnCode }
+  elseif ($null -ne $r.rwReturnCode) { $rc = [int]$r.rwReturnCode }
+  if ($rc -ne 0) { throw ("HP BIOS rwReturnCode={0} cmd=0x{1:X} type=0x{2:X} out={3}" -f $rc, $Command, $CommandType, $OutSize) }
+  return $r
+}
+function Set-HpBacklightByte([byte]$Value) {
+  # OmenMon: write-only Send -> hpqBIOSInt0
+  $null = Invoke-HpBios 0x20009 0x05 ([byte[]]($Value,0,0,0)) '0'
+}
+function Get-HpBacklightByte {
+  # OmenMon: GetBacklight uses out size 4 (not 128)
+  $r = Invoke-HpBios 0x20009 0x04 ([byte[]](0,0,0,0)) '4'
+  return [byte]$r.OutData.Data[0]
+}
+
+$probe = ''
+try {
+  $sup = Invoke-HpBios 0x20009 0x01 ([byte[]](0,0,0,0)) '4'
+  $probe += ('sup=0x{0:X2} ' -f $sup.OutData.Data[0])
+} catch { $probe += "sup=err " }
+try {
+  $kt = Invoke-HpBios 0x20008 0x2B ([byte[]](0,0,0,0)) '4'
+  $probe += ('type=0x{0:X2} ' -f $kt.OutData.Data[0])
+} catch { $probe += "type=err " }
+
+# 1) Paint all zones solid white FIRST. On this Victus the colour table was black
+#    (count=3, RGB 000000) while the backlight byte already read 0xE4 — LEDs stay
+#    dark until the zones are white. Colour write must use a real 128-byte buffer.
+$colorNote = 'nocolor'
+try {
+  $table = Invoke-HpBios 0x20009 0x02 ([byte[]](0,0,0,0)) '128'
+  $src = @($table.OutData.Data)
+  $colors = New-Object byte[] 128
+  $n = [Math]::Min(128, $src.Length)
+  for ($i = 0; $i -lt $n; $i++) { $colors[$i] = [byte]$src[$i] }
+  if ($colors[0] -eq 0) { $colors[0] = 3 }
+  for ($z = 0; $z -lt 4; $z++) {
+    $o = 25 + (3 * $z)
+    $colors[$o] = 0xFF
+    $colors[$o + 1] = 0xFF
+    $colors[$o + 2] = 0xFF
+  }
+  # Try Int0 (OmenMon), then Int4 — both accepted on 8DD0; verify readback.
+  try { $null = Invoke-HpBios 0x20009 0x03 $colors '0' } catch { $null = Invoke-HpBios 0x20009 0x03 $colors '4' }
+  $check = Invoke-HpBios 0x20009 0x02 ([byte[]](0,0,0,0)) '128'
+  $c0 = @($check.OutData.Data)[25]
+  $colorNote = ('color=0x{0:X2}' -f [byte]$c0)
+} catch { $colorNote = "color=err:$($_.Exception.Message)" }
+
+# 2) Force hardware transition: OFF then ON (Victus often ignores a no-op ON).
+Set-HpBacklightByte 0x64
+Start-Sleep -Milliseconds 150
+Set-HpBacklightByte 0xE4
+Start-Sleep -Milliseconds 100
+# Re-assert white after the OFF pulse (some BIOS clears the table on OFF).
+try {
+  $null = Invoke-HpBios 0x20009 0x03 $colors '0'
+  Set-HpBacklightByte 0xE4
+} catch {}
+
+# 3) Hotkey fallback when Fn-lock maps F4 to backlight.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DeskBridgeKbLight {
+  [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  const uint KEYUP = 2;
+  public static void Chord(byte[] downs) {
+    foreach (byte vk in downs) keybd_event(vk, 0, 0, UIntPtr.Zero);
+    for (int i = downs.Length - 1; i >= 0; i--) keybd_event(downs[i], 0, KEYUP, UIntPtr.Zero);
+  }
+}
+'@
+[DeskBridgeKbLight]::Chord([byte[]](0x73))       # F4 (Fn-lock)
+Start-Sleep -Milliseconds 80
+[DeskBridgeKbLight]::Chord([byte[]](0x11, 0x73)) # Ctrl+F4
+Start-Sleep -Milliseconds 80
+Set-HpBacklightByte 0xE4
+
+$final = Get-HpBacklightByte
+Write-Output ("HP_WMI_OK {0}{1} final=0x{2:X2}" -f $probe, $colorNote, $final)
+"#;
+    std::fs::write(&script, ps).map_err(|e| e.to_string())?;
+    let script_str = script.to_string_lossy().to_string();
+    let (stdout, stderr, ok) = hidden_command_full(
+      "powershell.exe",
+      &[
+        "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &script_str,
+      ],
+    )?;
+    let out = String::from_utf8_lossy(&stdout).trim().to_string();
+    let err = String::from_utf8_lossy(&stderr).trim().to_string();
+    let _ = write_agent_debug(
+      "keyboard-backlight.txt".into(),
+      format!("wmi ok={ok} out={out} err={err}"),
+    );
+    if ok && out.contains("HP_WMI_OK") {
+      return Ok(());
+    }
+    Err(if !err.is_empty() {
+      format!(
+        "Keyboard light failed: {err}. Quit DeskBridge, start it again, and click Yes on the Windows admin prompt."
+      )
+    } else {
+      format!("Keyboard light failed: {out}")
+    })
+  }
+  #[cfg(not(windows))]
+  {
+    Err("Keyboard backlight is Windows-only".into())
+  }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InputEvent {
@@ -710,6 +870,7 @@ pub fn run() {
       restart_pc,
       sleep_pc,
       hibernate_pc,
+      keyboard_backlight_on,
       get_metrics_snapshot,
       publish_device_metrics,
       inject_input,

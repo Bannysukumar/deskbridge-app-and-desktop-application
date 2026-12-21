@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.desk.bridge.data.api.DeskBridgeApi
 import com.desk.bridge.data.model.DeviceMetricsResponse
 import com.desk.bridge.data.model.DeviceResponse
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,7 +49,9 @@ fun DashboardScreen(
     onSystemInfo: (deviceId: String, deviceName: String) -> Unit,
     onCall: (deviceId: String, deviceName: String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf<List<DeviceResponse>>(emptyList()) }
+    var kbLightStatus by remember { mutableStateOf<String?>(null) }
     var metricsByDevice by remember { mutableStateOf<Map<String, DeviceMetricsResponse>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     val sortedDevices = remember(devices) {
@@ -151,6 +155,26 @@ fun DashboardScreen(
                             OutlinedButton(onClick = { onSystemInfo(device.id, device.name) }) {
                                 Text("System info")
                             }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    kbLightStatus = "Turning keyboard light on…"
+                                    runCatching { api.keyboardBacklightOn(device.id) }
+                                        .onSuccess { kbLightStatus = "Keyboard light command sent" }
+                                        .onFailure { kbLightStatus = it.message ?: "Failed" }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Keyboard light ON")
+                        }
+                        kbLightStatus?.let {
+                            Text(
+                                it,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }

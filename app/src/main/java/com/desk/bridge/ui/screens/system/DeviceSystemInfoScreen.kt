@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -20,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +32,7 @@ import com.desk.bridge.data.model.DiskMetricsDto
 import java.util.Locale
 import kotlin.math.max
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,8 +42,10 @@ fun DeviceSystemInfoScreen(
     api: DeskBridgeApi,
     onBack: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var metrics by remember { mutableStateOf<DeviceMetricsResponse?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var kbStatus by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(deviceId) {
         while (true) {
@@ -132,6 +137,28 @@ fun DeviceSystemInfoScreen(
 
             SectionTitle("Quick stats")
             Text("CPU ${fmtPct(m?.cpuPercent)} · RAM ${fmtPct(m?.ramUsedPercent)}")
+
+            SectionTitle("Keyboard")
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        kbStatus = "Sending…"
+                        runCatching { api.keyboardBacklightOn(deviceId) }
+                            .onSuccess { kbStatus = "Keyboard light ON command sent" }
+                            .onFailure { kbStatus = it.message ?: "Failed" }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Keyboard light ON")
+            }
+            kbStatus?.let {
+                Text(
+                    it,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
         }
     }
 }

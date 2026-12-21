@@ -55,6 +55,15 @@ public class CommandController {
         return ok(commandService.issue(SecurityUtils.currentUserId(), deviceId, CommandType.WAKE_ON_LAN));
     }
 
+    @PostMapping("/keyboard-backlight-on")
+    public ResponseEntity<Map<String, Object>> keyboardBacklightOn(@PathVariable String deviceId) {
+        return ok(commandService.issue(
+                SecurityUtils.currentUserId(),
+                deviceId,
+                CommandType.KEYBOARD_BACKLIGHT_ON
+        ));
+    }
+
     @GetMapping("/pending")
     public ResponseEntity<List<DeviceCommand>> pending(
             @PathVariable String deviceId,

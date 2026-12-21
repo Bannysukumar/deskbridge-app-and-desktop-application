@@ -61,6 +61,9 @@ interface DeskBridgeApi {
     @POST("devices/{deviceId}/commands/restart")
     suspend fun restartDevice(@Path("deviceId") deviceId: String): Map<String, Any>
 
+    @POST("devices/{deviceId}/commands/keyboard-backlight-on")
+    suspend fun keyboardBacklightOn(@Path("deviceId") deviceId: String): Map<String, Any>
+
     @GET("notifications")
     suspend fun listNotifications(): List<AppNotificationDto>
 
