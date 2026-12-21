@@ -50,13 +50,13 @@ public class SessionService {
         session.setExpiresAt(Instant.now().plusSeconds(3600));
 
         if (device.isUnattendedAccessEnabled()) {
-            // MeshCentral-style: unattended grants screen/input/camera with no desktop prompt.
+            // MeshCentral-style: unattended grants screen/input/camera/mic with no desktop prompt.
             session.setStatus(SessionStatus.APPROVED);
             session.setApprovedAt(Instant.now());
             session.setScreenAuthorized(request.isRequestScreen());
             session.setInputAuthorized(request.isRequestInput());
             session.setCameraAuthorized(request.isRequestCamera());
-            session.setMicrophoneAuthorized(false);
+            session.setMicrophoneAuthorized(request.isRequestMicrophone());
         } else {
             session.setStatus(SessionStatus.REQUESTED);
             session.setScreenAuthorized(false);

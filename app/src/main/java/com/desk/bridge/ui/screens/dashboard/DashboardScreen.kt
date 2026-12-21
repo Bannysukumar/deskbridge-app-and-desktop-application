@@ -44,7 +44,8 @@ fun DashboardScreen(
     onPair: () -> Unit,
     onSettings: () -> Unit,
     onRemote: (deviceId: String, deviceName: String) -> Unit,
-    onSystemInfo: (deviceId: String, deviceName: String) -> Unit
+    onSystemInfo: (deviceId: String, deviceName: String) -> Unit,
+    onCall: (deviceId: String, deviceName: String) -> Unit
 ) {
     var devices by remember { mutableStateOf<List<DeviceResponse>>(emptyList()) }
     var metricsByDevice by remember { mutableStateOf<Map<String, DeviceMetricsResponse>>(emptyMap()) }
@@ -143,6 +144,9 @@ fun DashboardScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { onRemote(device.id, device.name) }) {
                                 Text("Remote")
+                            }
+                            OutlinedButton(onClick = { onCall(device.id, device.name) }) {
+                                Text("Call")
                             }
                             OutlinedButton(onClick = { onSystemInfo(device.id, device.name) }) {
                                 Text("System info")

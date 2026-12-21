@@ -18,6 +18,7 @@ import com.desk.bridge.ui.screens.dashboard.DashboardScreen
 import com.desk.bridge.ui.screens.devices.DevicesScreen
 import com.desk.bridge.ui.screens.devices.PairDeviceScreen
 import com.desk.bridge.ui.screens.onboarding.OnboardingScreen
+import com.desk.bridge.ui.screens.call.CallScreen
 import com.desk.bridge.ui.screens.remote.RemoteSessionScreen
 import com.desk.bridge.ui.screens.settings.SettingsScreen
 import com.desk.bridge.ui.screens.splash.SplashScreen
@@ -102,7 +103,8 @@ fun DeskBridgeNavHost(
                 onPair = { navController.navigate(Routes.PairDevice) },
                 onSettings = { navController.navigate(Routes.Settings) },
                 onRemote = { id, name -> navController.navigate(Routes.remote(id, name)) },
-                onSystemInfo = { id, name -> navController.navigate(Routes.systemInfo(id, name)) }
+                onSystemInfo = { id, name -> navController.navigate(Routes.systemInfo(id, name)) },
+                onCall = { id, name -> navController.navigate(Routes.call(id, name)) }
             )
         }
         composable(
@@ -142,6 +144,26 @@ fun DeskBridgeNavHost(
                 deviceName = deviceName,
                 api = api,
                 onBack = { navController.popBackStack() }
+            )
+        }
+        composable(
+            route = Routes.Call,
+            arguments = listOf(
+                navArgument("deviceId") { type = NavType.StringType },
+                navArgument("deviceName") { type = NavType.StringType }
+            )
+        ) { entry ->
+            val deviceId = entry.arguments?.getString("deviceId").orEmpty()
+            val deviceName = URLDecoder.decode(
+                entry.arguments?.getString("deviceName").orEmpty(),
+                Charsets.UTF_8
+            )
+            CallScreen(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                api = api,
+                accessToken = token.orEmpty(),
+                onClose = { navController.popBackStack() }
             )
         }
         composable(Routes.Devices) {

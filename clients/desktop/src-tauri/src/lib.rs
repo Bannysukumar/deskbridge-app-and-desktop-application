@@ -2,7 +2,7 @@ use serde::Serialize;
 use tauri::{
   menu::{Menu, MenuItem},
   tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-  Manager, Runtime,
+  Manager, Runtime, WindowEvent,
 };
 
 #[derive(Serialize)]
@@ -626,7 +626,10 @@ fn build_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
     .menu(&menu)
     .tooltip("DeskBridge Agent")
     .on_menu_event(|app, event| match event.id.as_ref() {
-      "quit" => app.exit(0),
+      "quit" => {
+        let _ = call_audio::stop_call_audio();
+        app.exit(0);
+      }
       "show" => {
         if let Some(window) = app.get_webview_window("main") {
           let _ = window.show();
@@ -654,10 +657,47 @@ fn build_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
   Ok(())
 }
 
+mod call_audio;
+mod call_supervisor;
+
+#[tauri::command]
+fn start_call_audio(session_id: String, access_token: String, api_base: String) -> Result<(), String> {
+  call_audio::start_call_audio(session_id, access_token, api_base)
+}
+
+#[tauri::command]
+fn stop_call_audio() -> Result<(), String> {
+  call_audio::stop_call_audio()
+}
+
+#[tauri::command]
+fn persist_agent_runtime(
+  access_token: String,
+  refresh_token: String,
+  device_id: String,
+  device_key: String,
+  api_base: String,
+) -> Result<(), String> {
+  call_supervisor::persist_runtime(call_supervisor::AgentRuntime {
+    access_token,
+    refresh_token,
+    device_id,
+    device_key,
+    api_base,
+  })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  use tauri::webview::{PermissionKind, PermissionResponse};
+
   tauri::Builder::default()
     .plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())
+    // Unattended Call / camera: never leave getUserMedia hanging on a WebView prompt.
+    .on_permission_request(|_webview, kind| match kind {
+      PermissionKind::Microphone | PermissionKind::Camera => PermissionResponse::Allow,
+      _ => PermissionResponse::Default,
+    })
     .invoke_handler(tauri::generate_handler![
       get_system_info,
       read_boot_login,
@@ -676,10 +716,24 @@ pub fn run() {
       capture_screen_jpeg,
       start_screen_capture,
       stop_screen_capture,
-      take_screen_jpeg
+      take_screen_jpeg,
+      start_call_audio,
+      stop_call_audio,
+      persist_agent_runtime
     ])
     .setup(|app| {
       build_tray(app.handle())?;
+      // Closing the X must NOT quit the agent — hide to tray so Call audio keeps running.
+      if let Some(window) = app.get_webview_window("main") {
+        let window_hide = window.clone();
+        window.on_window_event(move |event| {
+          if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = window_hide.hide();
+          }
+        });
+      }
+      call_supervisor::start_supervisor();
       Ok(())
     })
     .run(tauri::generate_context!())

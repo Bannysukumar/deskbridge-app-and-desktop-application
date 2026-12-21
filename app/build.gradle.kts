@@ -26,7 +26,7 @@ android {
         debug {
             // Physical device on same LAN; override with -PdeskbridgeApiBaseUrl=...
             val debugApi = (project.findProperty("deskbridgeApiBaseUrl") as String?)
-                ?: "http://192.168.1.6:8080/api/v1/"
+                ?: "http://192.168.0.77:8080/api/v1/"
             buildConfigField("String", "API_BASE_URL", "\"$debugApi\"")
         }
         release {

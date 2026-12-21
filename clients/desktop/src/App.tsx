@@ -36,10 +36,12 @@ function App() {
   const [metricsLabel, setMetricsLabel] = useState('No metrics yet')
   const [publisher, setPublisher] = useState<NativeScreenPublisher | null>(null)
   const [shareHint, setShareHint] = useState<string | null>(null)
+  const [callAudioActive, setCallAudioActive] = useState(false)
   const [cameraPending, setCameraPending] = useState<Array<{ id: string; microphoneRequested: boolean }>>([])
   const [, setCameraActive] = useState(false)
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null)
   const publishingSessionIdRef = useRef<string | null>(null)
+  const publishingAudioSessionIdRef = useRef<string | null>(null)
   const startingShareRef = useRef(false)
   const unattendedReadyRef = useRef(false)
   const sessionsBusyRef = useRef(false)
@@ -185,6 +187,26 @@ function App() {
   // Keep access JWT fresh — 15m TTL otherwise silent share dies after login.
   const sessionRef = useRef(session)
   sessionRef.current = session
+  const deviceRef = useRef(device)
+  deviceRef.current = device
+
+  // Persist auth+device for the native Call supervisor (works with window closed/hidden).
+  useEffect(() => {
+    if (!session?.accessToken || !device?.deviceId || !device.deviceKey) return
+    void invoke('persist_agent_runtime', {
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      deviceId: device.deviceId,
+      deviceKey: device.deviceKey,
+      apiBase: API_BASE,
+    }).catch(() => undefined)
+  }, [
+    session?.accessToken,
+    session?.refreshToken,
+    device?.deviceId,
+    device?.deviceKey,
+  ])
+
   useEffect(() => {
     if (!session?.refreshToken) return
     let stopped = false
@@ -202,6 +224,17 @@ function App() {
         saveSession(updated)
         setSession(updated)
         publisher?.updateToken(next.accessToken)
+        const dev = deviceRef.current
+        if (dev?.deviceId && dev.deviceKey) {
+          void invoke('persist_agent_runtime', {
+            accessToken: next.accessToken,
+            refreshToken: next.refreshToken,
+            deviceId: dev.deviceId,
+            deviceKey: dev.deviceKey,
+            apiBase: API_BASE,
+          }).catch(() => undefined)
+        }
+        // Native supervisor owns Call audio while the window is hidden — avoid dual start.
       } catch {
         // keep current token until next tick
       }
@@ -288,24 +321,23 @@ function App() {
               allowScreen: true,
               allowInput: true,
               allowCamera: true,
-              allowMicrophone: false,
+              allowMicrophone: true,
             })
           } catch {
             // already approved
           }
         }
 
-        const live = (await api.listSessions(accessToken))
-          .filter(
-            (s) =>
-              s.deviceId === deviceId &&
-              (s.status === 'APPROVED' || s.status === 'ACTIVE') &&
-              s.screenAuthorized,
-          )
-          // Always attach to the newest phone session (not a stale leftover).
+        const allLive = (await api.listSessions(accessToken)).filter(
+          (s) =>
+            s.deviceId === deviceId &&
+            (s.status === 'APPROVED' || s.status === 'ACTIVE'),
+        )
+
+        const live = allLive
+          .filter((s) => s.screenAuthorized)
           .sort((a, b) => String(b.createdAt ?? b.id).localeCompare(String(a.createdAt ?? a.id)))
         const target = live[0]
-        // End older leftover sessions so the phone and agent stay on one stream.
         for (const stale of live.slice(1)) {
           void api.terminateSession(accessToken, stale.id, 'superseded').catch(() => undefined)
         }
@@ -320,8 +352,34 @@ function App() {
             return null
           })
         }
-      } catch {
-        // ignore
+
+        // Call-only sessions: mic authorized, no screen share.
+        const audioLive = allLive
+          .filter((s) => Boolean(s.microphoneAuthorized) && !Boolean(s.screenAuthorized))
+          .sort((a, b) => String(b.createdAt ?? b.id).localeCompare(String(a.createdAt ?? a.id)))
+        const audioTarget = audioLive[0]
+        void invoke('write_agent_debug', {
+          name: 'call-session-poll.txt',
+          contents: `${new Date().toISOString()} device=${deviceId} live=${allLive.length} audioLive=${audioLive.length} target=${audioTarget?.id ?? 'none'} publishing=${publishingAudioSessionIdRef.current ?? 'none'}`,
+        }).catch(() => undefined)
+        for (const stale of audioLive.slice(1)) {
+          void api.terminateSession(accessToken, stale.id, 'superseded').catch(() => undefined)
+        }
+        // Native call_supervisor owns mic capture so Call works with the window closed.
+        if (audioTarget) {
+          publishingAudioSessionIdRef.current = audioTarget.id
+          setCallAudioActive(true)
+          setShareHint('Call audio live (tray agent) — PC mic streaming to phone.')
+        } else if (publishingAudioSessionIdRef.current) {
+          publishingAudioSessionIdRef.current = null
+          setCallAudioActive(false)
+          setShareHint(null)
+        }
+      } catch (err) {
+        void invoke('write_agent_debug', {
+          name: 'session-poll-error.txt',
+          contents: `${new Date().toISOString()} ${err instanceof Error ? err.message : String(err)}`,
+        }).catch(() => undefined)
       } finally {
         sessionsBusyRef.current = false
       }
@@ -403,6 +461,14 @@ function App() {
       void publisher?.stop()
     }
   }, [publisher])
+
+  useEffect(() => {
+    return () => {
+      if (callAudioActive) {
+        void invoke('stop_call_audio').catch(() => undefined)
+      }
+    }
+  }, [callAudioActive])
 
   useEffect(() => {
     return () => {
@@ -529,7 +595,9 @@ function App() {
             <p className="hint">Signed in as {session.displayName} ({session.email})</p>
             <p className="hint">Hostname: {systemInfo?.hostname}</p>
             <p className="hint">{metricsLabel}</p>
-            <p className="hint">Agent stays in the tray while you use the phone. Open tray icon to show this window.</p>
+            <p className="hint">
+              Closing this window hides DeskBridge to the tray — Call audio keeps running. Use tray → Quit to stop the agent.
+            </p>
           </section>
 
           {cameraPending.length > 0 && (

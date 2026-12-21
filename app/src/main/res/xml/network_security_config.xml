@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Cleartext allowed for local emulator/dev API only. Production should use HTTPS. -->
+<!-- LAN HTTP for DeskBridge agent API. Production builds should point at HTTPS. -->
 <network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">10.0.2.2</domain>
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">127.0.0.1</domain>
+        <domain includeSubdomains="true">192.168.0.77</domain>
         <domain includeSubdomains="true">192.168.1.6</domain>
     </domain-config>
 </network-security-config>
